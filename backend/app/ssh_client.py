@@ -1,6 +1,6 @@
 import paramiko
-from typing import Optional, List
-from app.models import Node, XrdpSession
+from typing import Optional, List, Tuple
+from app.models import Node, XrdpSession, NodeStatus
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
 
@@ -10,8 +10,12 @@ class SSHClient:
         self.executor = executor
 
     async def get_host_info(self, ip: str, username: str, password: Optional[str] = None, 
-                           key_file: Optional[str] = None) -> Optional[Node]:
-        """Получение информации о хосте через SSH"""
+                           key_file: Optional[str] = None) -> Tuple[Optional[Node], Optional[str]]:
+        """Получение информации о хосте через SSH
+        
+        Returns:
+            tuple: (Node или None, сообщение об ошибке или None)
+        """
         try:
             future = asyncio.get_event_loop().run_in_executor(
                 self.executor,
@@ -21,10 +25,24 @@ class SSHClient:
                 password,
                 key_file
             )
-            return await future
+            result = await future
+            if result is None:
+                return None, "Не удалось подключиться по SSH. Проверьте IP адрес, учетные данные и доступность хоста."
+            return result, None
         except Exception as e:
-            print(f"SSH error for {ip}: {e}")
-            return None
+            error_msg = str(e)
+            print(f"SSH error for {ip}: {error_msg}")
+            # Определяем тип ошибки для более понятного сообщения
+            if "timeout" in error_msg.lower() or "timed out" in error_msg.lower():
+                return None, "Таймаут подключения. Хост не отвечает или недоступен."
+            elif "authentication" in error_msg.lower() or "password" in error_msg.lower():
+                return None, "Ошибка аутентификации. Проверьте имя пользователя и пароль."
+            elif "connection refused" in error_msg.lower() or "connection reset" in error_msg.lower():
+                return None, "Соединение отклонено. SSH сервис может быть недоступен на этом хосте."
+            elif "no such file" in error_msg.lower() or "key" in error_msg.lower():
+                return None, "Ошибка с ключом SSH. Проверьте путь к файлу ключа."
+            else:
+                return None, f"Ошибка SSH подключения: {error_msg}"
 
     def _get_host_info_sync(self, ip: str, username: str, password: Optional[str] = None,
                            key_file: Optional[str] = None) -> Optional[Node]:
@@ -34,19 +52,25 @@ class SSHClient:
         
         try:
             if key_file:
-                ssh.connect(ip, username=username, key_filename=key_file, timeout=5)
+                ssh.connect(ip, username=username, key_filename=key_file, timeout=10)
             elif password:
-                ssh.connect(ip, username=username, password=password, timeout=5)
+                ssh.connect(ip, username=username, password=password, timeout=10)
             else:
-                return None
+                raise ValueError("Не указан пароль или ключ для SSH подключения")
 
             # Получаем hostname
             stdin, stdout, stderr = ssh.exec_command("hostname")
             hostname = stdout.read().decode().strip()
+            if stderr.read():
+                hostname = hostname or ip
 
             # Получаем информацию об ОС
             stdin, stdout, stderr = ssh.exec_command("uname -a")
             os_info = stdout.read().decode().strip()
+            if not os_info:
+                # Пробуем альтернативную команду для Windows
+                stdin, stdout, stderr = ssh.exec_command("systeminfo | findstr /B /C:\"OS Name\"")
+                os_info = stdout.read().decode().strip() or "Unknown OS"
 
             # Получаем xrdp сессии
             xrdp_sessions = self._get_xrdp_sessions(ssh)
@@ -60,9 +84,18 @@ class SSHClient:
                 xrdp_sessions=xrdp_sessions,
                 status=NodeStatus.ONLINE
             )
+        except paramiko.AuthenticationException as e:
+            raise Exception(f"Ошибка аутентификации: {str(e)}")
+        except paramiko.SSHException as e:
+            raise Exception(f"Ошибка SSH: {str(e)}")
+        except (TimeoutError, OSError) as e:
+            error_str = str(e)
+            if "timeout" in error_str.lower() or "timed out" in error_str.lower():
+                raise Exception(f"Таймаут подключения: {error_str}")
+            else:
+                raise Exception(f"Ошибка сети: {error_str}")
         except Exception as e:
-            print(f"SSH connection error: {e}")
-            return None
+            raise Exception(f"Ошибка подключения: {str(e)}")
 
     def _get_xrdp_sessions(self, ssh: paramiko.SSHClient) -> List[XrdpSession]:
         """Получение списка активных xrdp сессий"""
@@ -119,8 +152,12 @@ class SSHClient:
         return sessions
 
     async def connect_ssh(self, ip: str, username: str, password: Optional[str] = None,
-                         key_file: Optional[str] = None) -> bool:
-        """Проверка возможности подключения по SSH"""
+                         key_file: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+        """Проверка возможности подключения по SSH
+        
+        Returns:
+            tuple: (успешно ли подключение, сообщение об ошибке или None)
+        """
         try:
             future = asyncio.get_event_loop().run_in_executor(
                 self.executor,
@@ -130,9 +167,21 @@ class SSHClient:
                 password,
                 key_file
             )
-            return await future
-        except Exception:
-            return False
+            result = await future
+            if result:
+                return True, None
+            else:
+                return False, "Не удалось подключиться по SSH"
+        except Exception as e:
+            error_msg = str(e)
+            if "timeout" in error_msg.lower():
+                return False, "Таймаут подключения"
+            elif "authentication" in error_msg.lower():
+                return False, "Ошибка аутентификации"
+            elif "connection refused" in error_msg.lower():
+                return False, "Соединение отклонено"
+            else:
+                return False, f"Ошибка подключения: {error_msg}"
 
     def _connect_ssh_sync(self, ip: str, username: str, password: Optional[str] = None,
                           key_file: Optional[str] = None) -> bool:
@@ -142,13 +191,13 @@ class SSHClient:
         
         try:
             if key_file:
-                ssh.connect(ip, username=username, key_filename=key_file, timeout=5)
+                ssh.connect(ip, username=username, key_filename=key_file, timeout=10)
             elif password:
-                ssh.connect(ip, username=username, password=password, timeout=5)
+                ssh.connect(ip, username=username, password=password, timeout=10)
             else:
-                return False
+                raise ValueError("Не указан пароль или ключ для SSH подключения")
             
             ssh.close()
             return True
-        except Exception:
-            return False
+        except Exception as e:
+            raise e

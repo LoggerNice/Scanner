@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { fetchNodes, initializeNodePositions } from '@/store/nodesSlice';
+import { useNodeStatusMonitor } from '@/hooks/useNodeStatusMonitor';
 import NetworkGraph from '@/components/NetworkGraph';
 import NodeDetailsPanel from '@/components/NodeDetailsPanel';
 import AddNodeForm from '@/components/AddNodeForm';
@@ -12,6 +13,10 @@ export default function Home() {
   const dispatch = useAppDispatch();
   const { nodes, loading, selectedNode } = useAppSelector((state) => state.nodes);
   const [isLeftPanelOpen, setIsLeftPanelOpen] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Включаем мониторинг статуса узлов в real-time (проверка каждые 30 секунд)
+  useNodeStatusMonitor(30000, true);
 
   useEffect(() => {
     dispatch(fetchNodes());
@@ -97,7 +102,7 @@ export default function Home() {
               </div>
             </div>
           ) : (
-            <NetworkGraph />
+            <NetworkGraph searchQuery={searchQuery} setSearchQuery={setSearchQuery} />
           )}
         </div>
 

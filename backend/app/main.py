@@ -1,13 +1,25 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Query
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
+import logging
+import warnings
+import json
+import paramiko
 
-from app.models import Node, NodeCreate, NodeUpdate, ScanRequest, SSHConnectRequest, NodeStatus
+from app.models import Node, NodeCreate, NodeUpdate, ScanRequest, SSHConnectRequest, CheckStatusRequest, NodeStatus
 from app.database import Database
 from app.scanner import NetworkScanner
 from app.ssh_client import SSHClient
+
+# Настройка логирования
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# Подавляем предупреждения о deprecation от paramiko/cryptography
+warnings.filterwarnings('ignore', category=DeprecationWarning, module='paramiko')
+warnings.filterwarnings('ignore', category=DeprecationWarning, module='cryptography')
 
 app = FastAPI(title="Network Topology Scanner API")
 
@@ -119,7 +131,7 @@ async def scan_network(scan_request: ScanRequest):
 @app.post("/api/nodes/{ip_address}/ssh-info", response_model=Node)
 async def get_ssh_info(ip_address: str, ssh_request: SSHConnectRequest):
     """Получить информацию о хосте через SSH"""
-    node_info = await ssh_client.get_host_info(
+    node_info, error_message = await ssh_client.get_host_info(
         ip_address,
         ssh_request.username,
         ssh_request.password,
@@ -127,7 +139,10 @@ async def get_ssh_info(ip_address: str, ssh_request: SSHConnectRequest):
     )
     
     if not node_info:
-        raise HTTPException(status_code=400, detail="Failed to connect via SSH")
+        raise HTTPException(
+            status_code=400, 
+            detail=error_message or "Failed to connect via SSH"
+        )
     
     # Обновляем существующий узел или создаем новый
     existing = await db.get_node_by_ip(ip_address)
@@ -135,6 +150,7 @@ async def get_ssh_info(ip_address: str, ssh_request: SSHConnectRequest):
         existing.hostname = node_info.hostname
         existing.os_info = node_info.os_info
         existing.xrdp_sessions = node_info.xrdp_sessions
+        existing.status = node_info.status
         return await db.update_node(ip_address, existing)
     else:
         node_info.ip_address = ip_address
@@ -144,7 +160,7 @@ async def get_ssh_info(ip_address: str, ssh_request: SSHConnectRequest):
 @app.post("/api/nodes/{ip_address}/ssh-connect")
 async def test_ssh_connection(ip_address: str, ssh_request: SSHConnectRequest):
     """Проверить возможность подключения по SSH"""
-    success = await ssh_client.connect_ssh(
+    success, error_message = await ssh_client.connect_ssh(
         ip_address,
         ssh_request.username,
         ssh_request.password,
@@ -152,9 +168,216 @@ async def test_ssh_connection(ip_address: str, ssh_request: SSHConnectRequest):
     )
     
     if not success:
-        raise HTTPException(status_code=400, detail="SSH connection failed")
+        raise HTTPException(
+            status_code=400, 
+            detail=error_message or "SSH connection failed"
+        )
     
     return {"message": "SSH connection successful"}
+
+
+@app.post("/api/nodes/check-status", response_model=List[Node])
+async def check_nodes_status(request: CheckStatusRequest):
+    """Проверить статус узлов в real-time"""
+    try:
+        if not request.ip_addresses:
+            return []
+        
+        # Получаем все узлы из БД
+        all_nodes = await db.get_all_nodes()
+        nodes_to_check = [node for node in all_nodes if node.ip_address in request.ip_addresses]
+        
+        if not nodes_to_check:
+            return []
+        
+        # Проверяем статус каждого узла
+        updated_nodes = []
+        check_tasks = []
+        
+        for node in nodes_to_check:
+            # Используем стандартные порты для проверки
+            ports = [22, 445, 3389]
+            check_tasks.append(scanner._scan_host(node.ip_address, ports))
+        
+        results = await asyncio.gather(*check_tasks, return_exceptions=True)
+        
+        for node, result in zip(nodes_to_check, results):
+            if isinstance(result, Exception):
+                # Сохраняем текущий статус узла (не обновляем, но возвращаем для синхронизации)
+                updated_nodes.append(node)
+            elif isinstance(result, Node):
+                # Обновляем статус и порты
+                node.status = result.status
+                node.open_ports = result.open_ports
+                node.last_scan = result.last_scan
+                
+                # Сохраняем в БД
+                try:
+                    updated_node = await db.update_node(node.ip_address, node)
+                    updated_nodes.append(updated_node)
+                except Exception as e:
+                    logger.error(f"Ошибка при обновлении узла {node.ip_address} в БД: {e}")
+                    # Возвращаем обновленный узел даже если не удалось сохранить в БД
+                    updated_nodes.append(node)
+        return updated_nodes
+    except Exception as e:
+        logger.error(f"Критическая ошибка при проверке статуса узлов: {e}")
+        raise HTTPException(status_code=500, detail=f"Ошибка при проверке статуса узлов: {str(e)}")
+
+
+@app.websocket("/api/ssh/terminal")
+async def ssh_terminal(websocket: WebSocket, ip: str = Query(...), username: str = Query(...)):
+    """WebSocket endpoint для SSH терминала"""
+    try:
+        await websocket.accept()
+        logger.info(f"WebSocket connection accepted for {username}@{ip}")
+    except Exception as e:
+        logger.error(f"Failed to accept WebSocket connection: {e}")
+        return
+    
+    ssh_client_instance = None
+    ssh_channel = None
+    
+    try:
+        # Ждем учетные данные от клиента
+        try:
+            auth_data = await websocket.receive_text()
+            auth = json.loads(auth_data)
+        except json.JSONDecodeError as e:
+            logger.error(f"Invalid JSON in auth data: {e}")
+            await websocket.send_json({"type": "error", "message": "Неверный формат данных аутентификации"})
+            await websocket.close()
+            return
+        except Exception as e:
+            logger.error(f"Error receiving auth data: {e}")
+            await websocket.send_json({"type": "error", "message": f"Ошибка получения данных: {str(e)}"})
+            await websocket.close()
+            return
+        
+        if auth.get("type") != "auth":
+            await websocket.send_json({"type": "error", "message": "Ожидается аутентификация"})
+            await websocket.close()
+            return
+        
+        password = auth.get("password", "")
+        key_file = auth.get("key_file", "")
+        
+        # Подключаемся к SSH через executor (синхронная операция)
+        def connect_ssh():
+            ssh = paramiko.SSHClient()
+            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            
+            if key_file:
+                ssh.connect(ip, username=username, key_filename=key_file, timeout=10)
+            else:
+                ssh.connect(ip, username=username, password=password, timeout=10)
+            
+            # Настраиваем терминал с правильной кодировкой
+            channel = ssh.invoke_shell(term='xterm-256color', width=120, height=40)
+            # Устанавливаем кодировку для канала
+            channel.set_combine_stderr(True)
+            return ssh, channel
+        
+        try:
+            ssh, channel = await asyncio.get_event_loop().run_in_executor(executor, connect_ssh)
+            ssh_client_instance = ssh
+            ssh_channel = channel
+            
+            await websocket.send_json({"type": "connected", "message": "SSH подключение установлено"})
+            
+            # Функция для чтения вывода SSH
+            async def read_ssh_output():
+                try:
+                    while True:
+                        # Проверяем готовность данных через executor
+                        def check_recv_ready():
+                            return channel.recv_ready()
+                        
+                        if await asyncio.get_event_loop().run_in_executor(executor, check_recv_ready):
+                            def recv_data():
+                                try:
+                                    # Пытаемся декодировать с UTF-8, если не получается - используем cp1251 (Windows) или latin-1
+                                    raw_data = channel.recv(1024)
+                                    try:
+                                        return raw_data.decode('utf-8', errors='replace')
+                                    except UnicodeDecodeError:
+                                        try:
+                                            return raw_data.decode('cp1251', errors='replace')
+                                        except UnicodeDecodeError:
+                                            return raw_data.decode('latin-1', errors='replace')
+                                except Exception as decode_error:
+                                    logger.error(f"Ошибка декодирования данных: {decode_error}")
+                                    return ""
+                            
+                            data = await asyncio.get_event_loop().run_in_executor(executor, recv_data)
+                            if data:
+                                await websocket.send_json({"type": "output", "data": data})
+                        await asyncio.sleep(0.1)
+                except Exception as e:
+                    logger.error(f"Ошибка чтения SSH вывода: {e}")
+            
+            # Запускаем чтение вывода в фоне
+            read_task = asyncio.create_task(read_ssh_output())
+            
+            # Обрабатываем команды от клиента
+            while True:
+                try:
+                    message = await websocket.receive_text()
+                    data = json.loads(message)
+                    
+                    if data.get("type") == "command":
+                        command = data.get("command", "")
+                        if command:
+                            # Отправляем команду через executor
+                            def send_command(cmd):
+                                channel.send(cmd + "\n")
+                            await asyncio.get_event_loop().run_in_executor(executor, send_command, command)
+                    elif data.get("type") == "close":
+                        break
+                        
+                except WebSocketDisconnect:
+                    break
+                except Exception as e:
+                    logger.error(f"Ошибка обработки команды: {e}")
+                    await websocket.send_json({"type": "error", "message": str(e)})
+            
+            read_task.cancel()
+            
+        except paramiko.AuthenticationException:
+            await websocket.send_json({"type": "error", "message": "Ошибка аутентификации SSH"})
+        except paramiko.SSHException as e:
+            await websocket.send_json({"type": "error", "message": f"Ошибка SSH: {str(e)}"})
+        except Exception as e:
+            await websocket.send_json({"type": "error", "message": f"Ошибка подключения: {str(e)}"})
+            
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:
+        logger.error(f"Ошибка WebSocket: {e}")
+        try:
+            await websocket.send_json({"type": "error", "message": str(e)})
+        except:
+            pass
+    finally:
+        # Закрываем SSH соединение
+        if ssh_channel:
+            try:
+                def close_channel():
+                    ssh_channel.close()
+                await asyncio.get_event_loop().run_in_executor(executor, close_channel)
+            except:
+                pass
+        if ssh_client_instance:
+            try:
+                def close_ssh():
+                    ssh_client_instance.close()
+                await asyncio.get_event_loop().run_in_executor(executor, close_ssh)
+            except:
+                pass
+        try:
+            await websocket.close()
+        except:
+            pass
 
 
 @app.get("/api/health")

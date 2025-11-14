@@ -63,6 +63,14 @@ export const getSSHInfo = createAsyncThunk(
   }
 );
 
+export const checkNodesStatus = createAsyncThunk<Node[], string[]>(
+  'nodes/checkNodesStatus',
+  async (ipAddresses: string[]) => {
+    const response = await api.checkNodesStatus(ipAddresses);
+    return response;
+  }
+);
+
 const nodesSlice = createSlice({
   name: 'nodes',
   initialState,
@@ -174,6 +182,30 @@ const nodesSlice = createSlice({
         if (state.selectedNode?.ip_address === action.payload.ip_address) {
           state.selectedNode = action.payload;
         }
+      })
+      .addCase(checkNodesStatus.fulfilled, (state, action) => {
+        // Обновляем статусы узлов в real-time
+        action.payload.forEach((updatedNode) => {
+          const index = state.nodes.findIndex((n) => n.ip_address === updatedNode.ip_address);
+          if (index !== -1) {
+            // Создаем новый объект узла для правильного обновления состояния
+            const updatedNodeData = {
+              ...state.nodes[index],
+              status: updatedNode.status,
+              open_ports: updatedNode.open_ports,
+              last_scan: updatedNode.last_scan,
+            };
+            state.nodes[index] = updatedNodeData;
+            // Обновляем выбранный узел, если он был изменен (создаем новый объект)
+            if (state.selectedNode?.ip_address === updatedNode.ip_address) {
+              state.selectedNode = { ...updatedNodeData };
+            }
+          }
+        });
+      })
+      .addCase(checkNodesStatus.rejected, (state, action) => {
+        // Логируем ошибку, но не прерываем работу приложения
+        console.error('Ошибка при проверке статуса узлов:', action.error);
       });
   },
 });

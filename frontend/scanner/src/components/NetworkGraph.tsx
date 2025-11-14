@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useAppSelector, useAppDispatch } from '@/store/hooks';
 import { setSelectedNode, setNodePosition, clearAllNodes } from '@/store/nodesSlice';
-import { Node, NodePosition, ServiceType } from '@/types';
+import type { Node as NodeType, NodePosition, ServiceType } from '@/types';
 
 interface DraggingNode {
   ip: string;
@@ -11,7 +11,12 @@ interface DraggingNode {
   offsetY: number;
 }
 
-export default function NetworkGraph() {
+interface NetworkGraphProps {
+  searchQuery?: string;
+  setSearchQuery?: (query: string) => void;
+}
+
+export default function NetworkGraph({ searchQuery = '', setSearchQuery }: NetworkGraphProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [dragging, setDragging] = useState<DraggingNode | null>(null);
   const [hoveredNode, setHoveredNode] = useState<string | null>(null);
@@ -21,8 +26,41 @@ export default function NetworkGraph() {
   const [panStart, setPanStart] = useState({ x: 0, y: 0 });
   const [clearing, setClearing] = useState(false);
 
-  const { nodes, nodePositions, selectedNode } = useAppSelector((state) => state.nodes);
+  const { nodes: allNodes, nodePositions, selectedNode } = useAppSelector((state) => state.nodes);
   const dispatch = useAppDispatch();
+  const [showSearch, setShowSearch] = useState(false);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  
+  // Закрываем поиск при клике вне области (но не при клике на кнопку поиска или само поле)
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (showSearch && 
+          searchContainerRef.current && 
+          event.target instanceof Node &&
+          !searchContainerRef.current.contains(event.target)) {
+        setShowSearch(false);
+      }
+    };
+
+    if (showSearch) {
+      document.addEventListener('mousedown', handleClickOutside);
+      return () => {
+        document.removeEventListener('mousedown', handleClickOutside);
+      };
+    }
+  }, [showSearch]);
+
+  // Фильтруем узлы по поисковому запросу
+  const nodes = searchQuery
+    ? allNodes.filter((node) => {
+        const query = searchQuery.toLowerCase();
+        return (
+          node.ip_address.toLowerCase().includes(query) ||
+          (node.hostname && node.hostname.toLowerCase().includes(query)) ||
+          (node.os_info && node.os_info.toLowerCase().includes(query))
+        );
+      })
+    : allNodes;
 
   const NODE_RADIUS = 30;
   const NODE_SPACING = 100;
@@ -32,7 +70,7 @@ export default function NetworkGraph() {
   const isDark = true; // Всегда тёмная тема
 
   const drawNode = useCallback(
-    (ctx: CanvasRenderingContext2D, node: Node, position: NodePosition, isSelected: boolean, isHovered: boolean, isDarkMode: boolean) => {
+    (ctx: CanvasRenderingContext2D, node: NodeType, position: NodePosition, isSelected: boolean, isHovered: boolean, isDarkMode: boolean) => {
       const { x, y } = position;
 
       // Рисуем узел
@@ -54,25 +92,6 @@ export default function NetworkGraph() {
       ctx.lineWidth = isSelected ? 3 : 2;
       ctx.stroke();
 
-      // Иконки сервисов (над узлом)
-      const services = node.open_ports;
-      if (services.length > 0) {
-        const iconSize = 6;
-        const iconSpacing = 10;
-        const startX = x - ((services.length - 1) * iconSpacing) / 2;
-        services.forEach((service, index) => {
-          const iconX = startX + index * iconSpacing;
-          const iconY = y - NODE_RADIUS - 8;
-          
-          ctx.fillStyle = service === ServiceType.SSH ? '#f59e0b' : 
-                         service === ServiceType.SMB ? '#8b5cf6' : 
-                         '#ec4899';
-          ctx.beginPath();
-          ctx.arc(iconX, iconY, 3, 0, 2 * Math.PI);
-          ctx.fill();
-        });
-      }
-
       // IP адрес под узлом
       const textY = y + NODE_RADIUS + 18;
       ctx.fillStyle = isDarkMode ? '#9ca3af' : '#6b7280';
@@ -84,12 +103,61 @@ export default function NetworkGraph() {
     []
   );
 
+  const getSubnet = useCallback((ip: string): string => {
+    // Получаем подсеть (первые 3 октета IP адреса)
+    const parts = ip.split('.');
+    if (parts.length >= 3) {
+      return `${parts[0]}.${parts[1]}.${parts[2]}`;
+    }
+    return ip;
+  }, []);
+
   const drawConnections = useCallback(
     (ctx: CanvasRenderingContext2D) => {
-      // Рисуем связи между узлами (если нужно)
-      // Пока просто рисуем все узлы
+      // Группируем узлы по подсетям
+      const subnetMap = new Map<string, NodeType[]>();
+      
+      nodes.forEach((node) => {
+        const subnet = getSubnet(node.ip_address);
+        if (!subnetMap.has(subnet)) {
+          subnetMap.set(subnet, []);
+        }
+        subnetMap.get(subnet)!.push(node);
+      });
+
+      // Рисуем связи между узлами в одной подсети
+      subnetMap.forEach((subnetNodes) => {
+        if (subnetNodes.length < 2) return;
+
+        // Рисуем связи между всеми узлами в подсети
+        for (let i = 0; i < subnetNodes.length; i++) {
+          for (let j = i + 1; j < subnetNodes.length; j++) {
+            const node1 = subnetNodes[i];
+            const node2 = subnetNodes[j];
+            
+            const pos1 = nodePositions[node1.ip_address];
+            const pos2 = nodePositions[node2.ip_address];
+            
+            if (!pos1 || !pos2) continue;
+
+            // Определяем цвет связи в зависимости от статуса узлов
+            const bothOnline = node1.status === 'online' && node2.status === 'online';
+            const connectionColor = bothOnline 
+              ? (isDark ? 'rgba(74, 222, 128, 0.3)' : 'rgba(34, 197, 94, 0.3)')
+              : (isDark ? 'rgba(107, 114, 128, 0.2)' : 'rgba(156, 163, 175, 0.2)');
+
+            // Рисуем линию связи
+            ctx.beginPath();
+            ctx.moveTo(pos1.x, pos1.y);
+            ctx.lineTo(pos2.x, pos2.y);
+            ctx.strokeStyle = connectionColor;
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+        }
+      });
     },
-    []
+    [nodes, nodePositions, isDark, getSubnet]
   );
 
   // Преобразует координаты экрана в координаты мира с учетом зума и панорамирования
@@ -109,7 +177,7 @@ export default function NetworkGraph() {
   }, [zoom, pan]);
 
   const getNodeAtPosition = useCallback(
-    (screenX: number, screenY: number): Node | null => {
+    (screenX: number, screenY: number): NodeType | null => {
       const worldPos = screenToWorld(screenX, screenY);
       
       for (const node of nodes) {
@@ -364,8 +432,50 @@ export default function NetworkGraph() {
         onContextMenu={(e) => e.preventDefault()} // Предотвращаем контекстное меню при правой кнопке
       />
       
+      {/* Поле поиска - абсолютное позиционирование */}
+      {setSearchQuery && (
+        <div ref={searchContainerRef} className="absolute top-4 right-4 flex items-center gap-2 z-10">
+          {showSearch && (
+            <div className="flex items-center gap-2 bg-[#1a1a1a] border border-[#404040] rounded-lg px-3 shadow-xl z-20 h-9">
+              <input
+                type="text"
+                placeholder="IP адрес, hostname..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="h-9 px-3 bg-transparent text-sm text-gray-200 placeholder-gray-600 focus:outline-none w-64 transition-all"
+                autoFocus
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery('')}
+                  className="text-gray-500 hover:text-gray-300 transition-colors w-5 h-5 flex items-center justify-center"
+                  aria-label="Очистить поиск"
+                >
+                  ×
+                </button>
+              )}
+              {searchQuery && (
+                <div className="text-xs text-gray-500 whitespace-nowrap">
+                  {nodes.length}/{allNodes.length}
+                </div>
+              )}
+            </div>
+          )}
+          <button
+            onClick={() => setShowSearch(!showSearch)}
+            className={`bg-[#1a1a1a] border border-[#404040] text-gray-400 p-2 rounded-lg hover:bg-[#262626] hover:text-gray-300 hover:border-[#505050] transition-all shadow-lg h-9 w-9 flex items-center justify-center ${searchQuery ? 'bg-[#262626] border-[#505050] text-gray-300' : ''}`}
+            aria-label="Поиск узлов"
+            title="Поиск узлов"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+          </button>
+        </div>
+      )}
+      
       {/* Кнопки управления зумом */}
-      <div className="absolute top-4 right-4 flex flex-col gap-2 z-10">
+      <div className="absolute top-4 right-4 flex flex-col gap-2 z-10" style={{ marginTop: setSearchQuery ? '52px' : '0' }}>
         <button
           onClick={handleZoomIn}
           className="bg-[#1a1a1a] border border-[#404040] text-gray-400 p-2 rounded-lg hover:bg-[#262626] hover:text-gray-300 hover:border-[#505050] transition-all shadow-lg"

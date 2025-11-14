@@ -80,6 +80,13 @@ class ApiClient {
       body: JSON.stringify({ ip_address: ip, username, password, key_file }),
     });
   }
+
+  async checkNodesStatus(ipAddresses: string[]): Promise<Node[]> {
+    return this.request<Node[]>('/api/nodes/check-status', {
+      method: 'POST',
+      body: JSON.stringify({ ip_addresses: ipAddresses }),
+    });
+  }
 }
 
 export const api = new ApiClient(API_BASE_URL);

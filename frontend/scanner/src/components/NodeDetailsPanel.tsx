@@ -4,12 +4,27 @@ import { useAppSelector, useAppDispatch } from '@/store/hooks';
 import { setSelectedNode, getSSHInfo, deleteNode } from '@/store/nodesSlice';
 import { ServiceType } from '@/types';
 import { useState } from 'react';
+import SSHTerminal from './SSHTerminal';
 
 export default function NodeDetailsPanel() {
   const { selectedNode } = useAppSelector((state) => state.nodes);
   const dispatch = useAppDispatch();
-  const [sshForm, setSshForm] = useState({ username: '', password: '', key_file: '' });
+  const [sshForm, setSshForm] = useState({ username: 'user', password: '12345678', key_file: '' });
   const [loading, setLoading] = useState(false);
+  const [showTerminal, setShowTerminal] = useState(false);
+
+  const getPortNumber = (serviceType: ServiceType): number => {
+    switch (serviceType) {
+      case ServiceType.SSH:
+        return 22;
+      case ServiceType.SMB:
+        return 445;
+      case ServiceType.XRDP:
+        return 3389;
+      default:
+        return 0;
+    }
+  };
 
   if (!selectedNode) {
     return null;
@@ -56,14 +71,82 @@ export default function NodeDetailsPanel() {
   };
 
   const handleConnectSSH = () => {
-    // В реальном приложении здесь можно открыть SSH клиент или терминал
-    alert(`Подключение к SSH: ${selectedNode.ip_address}`);
+    if (!sshForm.username) {
+      alert('Введите имя пользователя для SSH подключения');
+      return;
+    }
+    setShowTerminal(true);
+  };
+
+  const handleCloseTerminal = () => {
+    setShowTerminal(false);
   };
 
   const handleConnectSMB = () => {
     // В реальном приложении здесь можно открыть SMB подключение
     const smbPath = `\\\\${selectedNode.ip_address}\\`;
     alert(`SMB путь: ${smbPath}`);
+  };
+
+  const handleConnectRDP = () => {
+    // Создаём .rdp файл для подключения через Remote Desktop Connection
+    const rdpContent = `screen mode id:i:2
+use multimon:i:0
+desktopwidth:i:1920
+desktopheight:i:1080
+session bpp:i:32
+winposstr:s:0,1,0,0,800,600
+compression:i:1
+keyboardhook:i:2
+audiocapturemode:i:0
+videoplaybackmode:i:1
+connection type:i:7
+networkautodetect:i:1
+bandwidthautodetect:i:1
+enableworkspacereconnect:i:0
+disable wallpaper:i:0
+allow font smoothing:i:0
+allow desktop composition:i:0
+disable full window drag:i:1
+disable menu anims:i:1
+disable themes:i:0
+disable cursor setting:i:0
+bitmapcachepersistenable:i:1
+full address:s:${selectedNode.ip_address}
+audiomode:i:0
+redirectprinters:i:1
+redirectcomports:i:0
+redirectsmartcards:i:1
+redirectclipboard:i:1
+redirectposdevices:i:0
+autoreconnection enabled:i:1
+authentication level:i:2
+prompt for credentials:i:0
+negotiate security layer:i:1
+remoteapplicationmode:i:0
+alternate shell:s:
+shell working directory:s:
+gatewayhostname:s:
+gatewayusagemethod:i:4
+gatewaycredentialssource:i:4
+gatewayprofileusagemethod:i:0
+promptcredentialonce:i:0
+gatewaybrokeringtype:i:0
+use redirection server name:i:0
+rdgiskdcproxy:i:0
+kdcproxyname:s:
+`;
+
+    // Создаём blob и скачиваем файл
+    const blob = new Blob([rdpContent], { type: 'application/rdp' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${selectedNode.ip_address || 'remote'}.rdp`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -123,7 +206,7 @@ export default function NodeDetailsPanel() {
                       : 'bg-[#3d1a2d] text-pink-400 border border-pink-400/20'
                   }`}
                 >
-                  {port.toUpperCase()}
+                  {port.toUpperCase()} ({getPortNumber(port)})
                 </span>
               ))}
               {selectedNode.open_ports.length === 0 && (
@@ -157,6 +240,7 @@ export default function NodeDetailsPanel() {
                 placeholder="Имя пользователя"
                 value={sshForm.username}
                 onChange={(e) => setSshForm({ ...sshForm, username: e.target.value })}
+                autoComplete="off"
                 className="w-full px-4 py-2.5 bg-[#0f0f0f] border border-[#262626] rounded-lg text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-[#404040] focus:bg-[#141414] transition-all"
               />
               <input
@@ -164,6 +248,7 @@ export default function NodeDetailsPanel() {
                 placeholder="Пароль (опционально)"
                 value={sshForm.password}
                 onChange={(e) => setSshForm({ ...sshForm, password: e.target.value })}
+                autoComplete="new-password"
                 className="w-full px-4 py-2.5 bg-[#0f0f0f] border border-[#262626] rounded-lg text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-[#404040] focus:bg-[#141414] transition-all"
               />
               <input
@@ -171,6 +256,7 @@ export default function NodeDetailsPanel() {
                 placeholder="Путь к ключу (опционально)"
                 value={sshForm.key_file}
                 onChange={(e) => setSshForm({ ...sshForm, key_file: e.target.value })}
+                autoComplete="off"
                 className="w-full px-4 py-2.5 bg-[#0f0f0f] border border-[#262626] rounded-lg text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-[#404040] focus:bg-[#141414] transition-all"
               />
               <button
@@ -200,6 +286,12 @@ export default function NodeDetailsPanel() {
                 Подключиться по SMB
               </button>
             )}
+            <button
+              onClick={handleConnectRDP}
+              className="w-full bg-gray-200 text-gray-900 py-2.5 rounded-lg hover:bg-gray-30 text-sm font-medium transition-all flex items-center justify-center gap-2"
+            >
+              Удалённое рабочее место (RDP)
+            </button>
           </div>
 
           <div className="border-t border-[#262626] pt-6">
@@ -212,6 +304,17 @@ export default function NodeDetailsPanel() {
           </div>
         </div>
       </div>
+      
+      {/* SSH Терминал в модальном окне */}
+      {showTerminal && (
+        <SSHTerminal
+          ip={selectedNode.ip_address}
+          username={sshForm.username}
+          password={sshForm.password || undefined}
+          keyFile={sshForm.key_file || undefined}
+          onClose={handleCloseTerminal}
+        />
+      )}
     </div>
   );
 }

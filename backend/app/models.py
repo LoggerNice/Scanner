@@ -53,3 +53,7 @@ class SSHConnectRequest(BaseModel):
     username: str
     password: Optional[str] = None
     key_file: Optional[str] = None
+
+
+class CheckStatusRequest(BaseModel):
+    ip_addresses: List[str] = Field(..., description="Список IP адресов для проверки статуса")
