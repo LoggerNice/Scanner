@@ -5,8 +5,8 @@ import { useAppDispatch } from '@/store/hooks';
 import { scanNetwork } from '@/store/nodesSlice';
 
 export default function ScanForm() {
-  const [network, setNetwork] = useState('192.168.1.0/24');
-  const [ports, setPorts] = useState('22,445,3389');
+  const [network, setNetwork] = useState('');
+  const [ports, setPorts] = useState('');
   const [loading, setLoading] = useState(false);
   const dispatch = useAppDispatch();
 
@@ -52,7 +52,7 @@ export default function ScanForm() {
         />
         <input
           type="text"
-          placeholder="22, 445, 3389"
+          placeholder="Список портов"
           value={ports}
           onChange={(e) => setPorts(e.target.value)}
           className="w-full px-4 py-2.5 bg-[#0f0f0f] border border-[#262626] rounded-lg text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-[#404040] focus:bg-[#141414] transition-all"

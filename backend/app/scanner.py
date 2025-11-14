@@ -86,27 +86,20 @@ class NetworkScanner:
         return nodes
 
     async def _scan_host(self, ip: str, ports: List[int]) -> Node:
-        """Сканирование одного хоста"""
-        # Проверяем доступность
-        is_online = await self.ping_host(ip, timeout=1)
-        status = NodeStatus.ONLINE if is_online else NodeStatus.OFFLINE
+        """Проверяем порты параллельно"""
+        port_tasks = [self.check_port(ip, port, timeout=2.0) for port in ports]
+        port_results = await asyncio.gather(*port_tasks, return_exceptions=True)
         
         open_ports = []
+        port_mapping = {22: ServiceType.SSH, 445: ServiceType.SMB, 3389: ServiceType.XRDP}
         
-        if is_online:
-            # Проверяем порты параллельно
-            port_tasks = [self.check_port(ip, port) for port in ports]
-            port_results = await asyncio.gather(*port_tasks, return_exceptions=True)
-            
-            port_mapping = {
-                22: ServiceType.SSH,
-                445: ServiceType.SMB,
-                3389: ServiceType.XRDP
-            }
-            
-            for port, is_open in zip(ports, port_results):
-                if is_open and port in port_mapping:
-                    open_ports.append(port_mapping[port])
+        for port, is_open in zip(ports, port_results):
+            if isinstance(is_open, bool) and is_open and port in port_mapping:
+                open_ports.append(port_mapping[port])
+
+        # Хост считается online, если хотя бы один порт открыт
+        is_online = len(open_ports) > 0
+        status = NodeStatus.ONLINE if is_online else NodeStatus.OFFLINE
 
         return Node(
             ip_address=ip,

@@ -150,8 +150,7 @@ export default function NetworkGraph() {
           });
         }
       } else {
-        // Начинаем панорамирование, если нажали на пустое место правой кнопкой мыши
-        if (e.button === 2) { // Правая кнопка мыши
+        if (e.button === 0 || e.button === 2) {
           e.preventDefault();
           setIsPanning(true);
           setPanStart({ x: x - pan.x, y: y - pan.y });
