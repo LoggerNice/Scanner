@@ -24,6 +24,14 @@ export const fetchNodes = createAsyncThunk('nodes/fetchNodes', async () => {
   return response;
 });
 
+export const shutdownNode = createAsyncThunk(
+  'nodes/shutdownNode',
+  async ({ ip, username, password, key_file }: { ip: string; username: string; password?: string; key_file?: string }) => {
+    const response = await api.shutdownNode(ip, username, password, key_file); // Вызов из api-client
+    return response; // Возвращает { message: string }
+  }
+);
+
 export const createNode = createAsyncThunk('nodes/createNode', async (nodeData: NodeCreate) => {
   const response = await api.createNode(nodeData);
   return response;
@@ -97,6 +105,14 @@ const nodesSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
+      .addCase(shutdownNode.fulfilled, (state, action) => {
+        console.log(action.payload.message);
+      })
+      .addCase(shutdownNode.rejected, (state, action) => {
+        console.error('Ошибка при выключении узла:', action.error);
+        state.error = action.error.message || 'Failed to shutdown node';
+      })
+
       .addCase(fetchNodes.pending, (state) => {
         state.loading = true;
         state.error = null;

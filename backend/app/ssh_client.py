@@ -3,7 +3,11 @@ from typing import Optional, List, Tuple
 from app.models import Node, XrdpSession, NodeStatus
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
+import logging
 
+
+logging.basicConfig(level=logging.INFO) # Это может быть в main.py, но logger нужно создать здесь
+logger = logging.getLogger(__name__) # Создайте logger с именем модуля
 
 class SSHClient:
     def __init__(self, executor: ThreadPoolExecutor):
@@ -197,6 +201,30 @@ class SSHClient:
             else:
                 raise ValueError("Не указан пароль или ключ для SSH подключения")
             
+            ssh.close()
+            return True
+        except Exception as e:
+            raise e
+
+    def shutdown_node(self, ip: str, username: str, password: Optional[str] = None, key_file: Optional[str] = None) -> bool:
+        ssh = paramiko.SSHClient()
+        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+
+        try:
+            if key_file:
+                ssh.connect(ip, username=username, key_filename=key_file, timeout=10)
+            elif password:
+                ssh.connect(ip, username=username, password=password, timeout=10)
+            else:
+                raise False
+            
+            stdin, stdout, stderr = ssh.exec_command('sudo -S shutdown now', get_pty=True)
+
+            if password:
+                logger.info(f"Отправка пароля")
+                stdin.write(password + '\n')
+                stdin.flush()
+
             ssh.close()
             return True
         except Exception as e:

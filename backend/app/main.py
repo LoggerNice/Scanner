@@ -1,12 +1,13 @@
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Query
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Query, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
-from typing import List
+from typing import List, Optional
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
 import logging
 import warnings
 import json
 import paramiko
+import os
 
 from app.models import Node, NodeCreate, NodeUpdate, ScanRequest, SSHConnectRequest, CheckStatusRequest, NodeStatus
 from app.database import Database
@@ -50,6 +51,28 @@ async def startup():
 @app.on_event("shutdown")
 async def shutdown():
     executor.shutdown(wait=True)
+
+
+@app.post("/api/shutdown/{ip_address}")
+async def shutdown_node(ip_address: str, ssh_request: SSHConnectRequest):
+    """
+    Эндпоинт для запроса выключения узла.
+    Ожидает JSON с полями: username, password (опционально), key_file (опционально) в теле запроса.
+    """
+    success = await ssh_client.shutdown_node(
+        ip_address,
+        ssh_request.username,
+        ssh_request.password,
+        ssh_request.key_file
+    )
+
+    if not success:
+        raise HTTPException(
+            status_code=400, 
+            detail=error_message or "SSH connection failed"
+        )
+    
+    return {"message": "SSH connection successful"}
 
 
 @app.get("/api/nodes", response_model=List[Node])

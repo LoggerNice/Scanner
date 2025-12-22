@@ -1,7 +1,7 @@
 'use client';
 
 import { useAppSelector, useAppDispatch } from '@/store/hooks';
-import { setSelectedNode, getSSHInfo, deleteNode } from '@/store/nodesSlice';
+import { setSelectedNode, getSSHInfo, deleteNode, shutdownNode } from '@/store/nodesSlice';
 import { ServiceType } from '@/types';
 import { useState } from 'react';
 import SSHTerminal from './SSHTerminal';
@@ -149,6 +149,37 @@ kdcproxyname:s:
     URL.revokeObjectURL(url);
   };
 
+  const handleShutdown = async () => {
+    if (!confirm(`Вы действительно хотите выключить узел ${selectedNode.ip_address}?`)) {
+      return;
+    }
+
+    if (!sshForm.username) {
+      alert('Для выключения узла необходимо указать имя пользователя SSH.');
+      return;
+    }
+
+    try {
+      setLoading(true);
+      // Вызов асинхронного thunk через dispatch
+      const result = await dispatch(
+        shutdownNode({
+          ip: selectedNode.ip_address,
+          username: sshForm.username,
+          password: sshForm.password || undefined,
+          key_file: sshForm.key_file || undefined,
+        })
+      ).unwrap(); // unwrap помогает обработать ошибки
+
+      alert(result.message); // "Команда на выключение успешно отправлена на узел X.X.X.X"
+    } catch (error: any) {
+      console.error("Ошибка выключения узла:", error);
+      alert(`Ошибка при выключении узла: ${error.message || 'Неизвестная ошибка'}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className="w-80 bg-[#141414] flex flex-col h-full">
       <div className="p-6 border-b border-[#262626] flex justify-between items-center">
@@ -271,12 +302,21 @@ kdcproxyname:s:
 
           <div className="space-y-2">
             {selectedNode.open_ports.includes(ServiceType.SSH) && (
-              <button
-                onClick={handleConnectSSH}
-                className="w-full bg-gray-200 text-gray-900 py-2.5 rounded-lg hover:bg-gray-300 text-sm font-medium transition-all"
-              >
-                Подключиться по SSH
-              </button>
+              <>
+                <button
+                  onClick={handleConnectSSH}
+                  className="w-full bg-gray-200 text-gray-900 py-2.5 rounded-lg hover:bg-gray-300 text-sm font-medium transition-all"
+                >
+                  Подключиться по SSH
+                </button>
+                <button
+                  onClick={handleShutdown}
+                  disabled={loading}
+                  className="w-full bg-red-700 text-white py-2.5 rounded-lg hover:bg-red-800 disabled:opacity-40 disabled:cursor-not-allowed text-sm font-medium transition-all"
+                >
+                  {loading ? 'Выполняется...' : 'Выключить узел'}
+                </button>
+              </>
             )}
             {selectedNode.open_ports.includes(ServiceType.SMB) && (
               <button

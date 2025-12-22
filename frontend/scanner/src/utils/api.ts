@@ -26,6 +26,13 @@ class ApiClient {
     return response.json();
   }
 
+  async shutdownNode(ip: string, username: string, password?: string, key_file?: string): Promise<{ message: string }> {
+    return this.request<{ message: string }>(`/api/shutdown/${ip}`, {
+      method: 'POST',
+      body: JSON.stringify({ ip_address: ip, username, password, key_file }),
+    });
+  }
+
   async getNodes(): Promise<Node[]> {
     return this.request<Node[]>('/api/nodes');
   }
